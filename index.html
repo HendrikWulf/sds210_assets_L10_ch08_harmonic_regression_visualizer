@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Harmonic Regression Explorer</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: #f4f4f9;
+            color: #333;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+            margin: 0;
+        }
+        .container {
+            background: white;
+            padding: 20px 30px;
+            border-radius: 12px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+            max-width: 850px;
+            width: 100%;
+        }
+        .header {
+            text-align: center;
+            margin-bottom: 20px;
+        }
+        .equation {
+            font-size: 1.3em;
+            font-weight: bold;
+            color: #2c3e50;
+            background: #ecf0f1;
+            padding: 10px 15px;
+            border-radius: 8px;
+            display: inline-block;
+            margin: 10px 0;
+        }
+        .controls {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+            margin-bottom: 20px;
+        }
+        .control-group {
+            display: flex;
+            flex-direction: column;
+            background: #f8f9fa;
+            padding: 10px;
+            border-radius: 8px;
+        }
+        .control-group label {
+            font-weight: 600;
+            margin-bottom: 5px;
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.9em;
+        }
+        input[type=range] {
+            width: 100%;
+            cursor: pointer;
+        }
+        canvas {
+            background: #fff;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            display: block;
+            margin: 0 auto;
+            max-width: 100%;
+            height: auto;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="header">
+        <h2>Interactive Harmonic Regression Explorer</h2>
+        <div class="equation" id="equationDisplay">y = 0 + 0.20t + 15cos(2&pi;t) + 0sin(2&pi;t)</div>
+        <p>Adjust the parameters below to see how the seasonal cycles (sine/cosine) interact with the linear trend.</p>
+    </div>
+
+    <div class="controls">
+        <div class="control-group">
+            <label for="b0Slider"><span>Intercept (&beta;<sub>0</sub>):</span> <span id="b0Value">0</span></label>
+            <input type="range" id="b0Slider" min="-50" max="50" step="1" value="0">
+        </div>
+        <div class="control-group">
+            <label for="b1Slider"><span>Linear Trend (&beta;<sub>1</sub>):</span> <span id="b1Value">0.2</span></label>
+            <input type="range" id="b1Slider" min="-1" max="1" step="0.05" value="0.2">
+        </div>
+        <div class="control-group">
+            <label for="b2Slider"><span>Cosine Amplitude (&beta;<sub>2</sub>):</span> <span id="b2Value">15</span></label>
+            <input type="range" id="b2Slider" min="-30" max="30" step="1" value="15">
+        </div>
+        <div class="control-group">
+            <label for="b3Slider"><span>Sine Amplitude (&beta;<sub>3</sub>):</span> <span id="b3Value">0</span></label>
+            <input type="range" id="b3Slider" min="-30" max="30" step="1" value="0">
+        </div>
+        <div class="control-group" style="grid-column: 1 / -1; max-width: 300px; margin: 0 auto;">
+            <label for="noiseSlider"><span>Data Noise:</span> <span id="noiseValue">15</span></label>
+            <input type="range" id="noiseSlider" min="0" max="50" step="1" value="15">
+        </div>
+    </div>
+
+    <canvas id="graphCanvas" width="750" height="400"></canvas>
+</div>
+
+<script>
+    const canvas = document.getElementById('graphCanvas');
+    const ctx = canvas.getContext('2d');
+    
+    // UI Elements
+    const b0Slider = document.getElementById('b0Slider');
+    const b1Slider = document.getElementById('b1Slider');
+    const b2Slider = document.getElementById('b2Slider');
+    const b3Slider = document.getElementById('b3Slider');
+    const noiseSlider = document.getElementById('noiseSlider');
+    
+    const b0ValueLabel = document.getElementById('b0Value');
+    const b1ValueLabel = document.getElementById('b1Value');
+    const b2ValueLabel = document.getElementById('b2Value');
+    const b3ValueLabel = document.getElementById('b3Value');
+    const noiseValueLabel = document.getElementById('noiseValue');
+    const equationDisplay = document.getElementById('equationDisplay');
+
+    // Graph configuration
+    const width = canvas.width;
+    const height = canvas.height;
+    const padding = 40;
+    
+    // Logical coordinate system bounds
+    const minX = 0;
+    const maxX = 100;
+    const minY = -100;
+    const maxY = 100;
+
+    // Period of the harmonic cycle (T)
+    // We set T=20 so that 100 units of time displays exactly 5 full seasonal cycles
+    const period = 20; 
+    const omega = (2 * Math.PI) / period;
+
+    // Generate base data points with fixed random noise multipliers
+    const dataPoints = [];
+    for (let i = 0; i <= maxX; i += 1.25) { // Denser points to show the wave structure
+        dataPoints.push({
+            x: i,
+            noiseMultiplier: (Math.random() * 2 - 1)
+        });
+    }
+
+    // Helper to map logical coordinates to canvas pixels
+    function mapX(x) {
+        return padding + (x - minX) / (maxX - minX) * (width - padding * 2);
+    }
+
+    function mapY(y) {
+        return height - padding - (y - minY) / (maxY - minY) * (height - padding * 2);
+    }
+
+    function drawAxes() {
+        ctx.beginPath();
+        ctx.strokeStyle = "#aaa";
+        ctx.lineWidth = 1;
+        
+        // X-axis (at Y = 0)
+        const yZero = mapY(0);
+        ctx.moveTo(padding, yZero);
+        ctx.lineTo(width - padding, yZero);
+        
+        // Y-axis (at X = 0)
+        const xZero = mapX(0);
+        ctx.moveTo(xZero, padding);
+        ctx.lineTo(xZero, height - padding);
+        
+        ctx.stroke();
+
+        // Labels
+        ctx.fillStyle = "#666";
+        ctx.font = "12px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("Time (t)", width / 2, height - 10);
+        
+        ctx.save();
+        ctx.translate(15, height / 2);
+        ctx.rotate(-Math.PI / 2);
+        ctx.fillText("Value (y)", 0, 0);
+        ctx.restore();
+    }
+
+    function draw() {
+        // Clear canvas
+        ctx.clearRect(0, 0, width, height);
+        
+        // Get current values
+        const b0 = parseFloat(b0Slider.value);
+        const b1 = parseFloat(b1Slider.value);
+        const b2 = parseFloat(b2Slider.value);
+        const b3 = parseFloat(b3Slider.value);
+        const noiseLevel = parseFloat(noiseSlider.value);
+        
+        // Update labels
+        b0ValueLabel.textContent = b0.toFixed(0);
+        b1ValueLabel.textContent = b1.toFixed(2);
+        b2ValueLabel.textContent = b2.toFixed(0);
+        b3ValueLabel.textContent = b3.toFixed(0);
+        noiseValueLabel.textContent = noiseLevel;
+        
+        // Format equation string cleanly
+        const signB1 = b1 < 0 ? "-" : "+";
+        const signB2 = b2 < 0 ? "-" : "+";
+        const signB3 = b3 < 0 ? "-" : "+";
+        
+        equationDisplay.innerHTML = `y = ${b0.toFixed(0)} ${signB1} ${Math.abs(b1).toFixed(2)}t ${signB2} ${Math.abs(b2).toFixed(0)}cos(2&pi;t) ${signB3} ${Math.abs(b3).toFixed(0)}sin(2&pi;t)`;
+
+        drawAxes();
+
+        // Draw scatter points
+        ctx.fillStyle = "rgba(52, 152, 219, 0.6)";
+        dataPoints.forEach(pt => {
+            // Harmonic model equation + noise
+            const logicalY = b0 + (b1 * pt.x) + (b2 * Math.cos(omega * pt.x)) + (b3 * Math.sin(omega * pt.x)) + (pt.noiseMultiplier * noiseLevel);
+            
+            if (logicalY >= minY && logicalY <= maxY) {
+                ctx.beginPath();
+                ctx.arc(mapX(pt.x), mapY(logicalY), 3.5, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        });
+
+        // Draw harmonic trend curve
+        ctx.beginPath();
+        ctx.strokeStyle = "#e74c3c";
+        ctx.lineWidth = 3;
+        
+        // Draw the curve with small steps for smoothness
+        for (let x = minX; x <= maxX; x += 0.5) {
+            const y = b0 + (b1 * x) + (b2 * Math.cos(omega * x)) + (b3 * Math.sin(omega * x));
+            if (x === minX) {
+                ctx.moveTo(mapX(x), mapY(y));
+            } else {
+                ctx.lineTo(mapX(x), mapY(y));
+            }
+        }
+        ctx.stroke();
+    }
+
+    // Event listeners
+    b0Slider.addEventListener('input', draw);
+    b1Slider.addEventListener('input', draw);
+    b2Slider.addEventListener('input', draw);
+    b3Slider.addEventListener('input', draw);
+    noiseSlider.addEventListener('input', draw);
+
+    // Initial draw
+    draw();
+</script>
+
+</body>
+</html>
